@@ -68,7 +68,7 @@ Default config embedded via `include_str!("../assets/default/config.toml")`. Use
 
 Self-contained module for the review feature. Pure functions (no Bevy dependencies):
 - `extract_patterns()`: finds common prefix/radix across filenames, derives per-cell regex patterns
-- `scan_radixes()`: scans a directory and collects all radixes matching at least 2 cell patterns
+- `scan_radixes()`: scans a directory and collects all radixes matching every cell pattern (complete sets only)
 - `resolve_files_for_radix()`: resolves concrete file paths for a given radix
 
 Has its own test suite using `tempfile` for directory-based tests.

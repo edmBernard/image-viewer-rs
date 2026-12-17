@@ -200,8 +200,9 @@ fn for_each_match(
 }
 
 // Collect unique radixes (sorted).
-// Only keeps radixes that match at least 2 different cell patterns to filter out false positives
-// from broad regexes (e.g. "^(.*)\.jpg$" matching every .jpg file).
+// Only keeps radixes that match every cell pattern, so navigating always gives a complete set:
+// with 4 cells, images that only exist in 2 versions are skipped. This also filters out false
+// positives from broad regexes (e.g. "^(.*)\.jpg$" matching every .jpg file).
 pub fn scan_radixes(directory: &Path, cell_patterns: &[CellPattern]) -> Vec<String> {
     // Track which cell indices each radix matches
     let mut radix_cells: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
@@ -209,11 +210,9 @@ pub fn scan_radixes(directory: &Path, cell_patterns: &[CellPattern]) -> Vec<Stri
         radix_cells.entry(radix.to_string()).or_default().insert(cell_idx);
     });
 
-    // Only keep radixes matching at least 2 cells (or all cells if there's only 1 pattern)
-    let min_cells = cell_patterns.len().min(2);
     let mut radixes = Vec::new();
     for (radix, cells) in radix_cells {
-        if cells.len() >= min_cells {
+        if cells.len() == cell_patterns.len() {
             radixes.push(radix);
         }
     }
@@ -402,16 +401,45 @@ mod tests {
     }
 
     #[test]
-    fn scan_partial_match_two_of_three() {
+    fn scan_partial_match_filtered_out() {
         let dir = tempfile::tempdir().unwrap();
-        // 2 out of 3 cells match → radix should be included
+        // 2 out of 3 cells match → incomplete set, radix should be filtered out
         fs::write(dir.path().join("shot_003.jpg"), b"").unwrap();
         fs::write(dir.path().join("shot_003_diffuse.tiff"), b"").unwrap();
         // shot_003_specular.jpeg is missing
 
         let result = extract_patterns(&["shot_001.jpg", "shot_001_diffuse.tiff", "shot_001_specular.jpeg"]).unwrap();
         let radixes = scan_radixes(dir.path(), &result.cell_patterns);
-        assert_eq!(radixes, vec!["shot_003"]);
+        assert!(radixes.is_empty());
+    }
+
+    #[test]
+    fn scan_keeps_only_complete_sets() {
+        let dir = tempfile::tempdir().unwrap();
+        // Every image has v1/v2, only img_002 and img_004 also have v3/v4
+        for radix in &["img_001", "img_002", "img_003", "img_004"] {
+            for tail in &["_v1.jpg", "_v2.jpg"] {
+                fs::write(dir.path().join(format!("{}{}", radix, tail)), b"").unwrap();
+            }
+        }
+        for radix in &["img_002", "img_004"] {
+            for tail in &["_v3.jpg", "_v4.jpg"] {
+                fs::write(dir.path().join(format!("{}{}", radix, tail)), b"").unwrap();
+            }
+        }
+
+        let four = extract_patterns(&["img_002_v1.jpg", "img_002_v2.jpg", "img_002_v3.jpg", "img_002_v4.jpg"]).unwrap();
+        assert_eq!(
+            scan_radixes(dir.path(), &four.cell_patterns),
+            vec!["img_002", "img_004"]
+        );
+
+        // Reviewing only 2 versions still walks through every image
+        let two = extract_patterns(&["img_002_v1.jpg", "img_002_v2.jpg"]).unwrap();
+        assert_eq!(
+            scan_radixes(dir.path(), &two.cell_patterns),
+            vec!["img_001", "img_002", "img_003", "img_004"]
+        );
     }
 
     #[test]
