@@ -270,8 +270,9 @@ pub fn on_image_loaded(
             },
             Node {
                 position_type: PositionType::Absolute,
-                // Room around the text for when the label has a background
-                padding: UiRect::horizontal(Val::Px(3.)),
+                // Match the padding and rounded corners of the Split labels.
+                padding: UiRect::all(Val::Px(3.)),
+                border_radius: BorderRadius::all(Val::Px(3.)),
                 ..default()
             },
             Visibility::Hidden,
