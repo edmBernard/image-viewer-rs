@@ -16,7 +16,7 @@ use crate::{
     get_short_name, ChangeSamplerEvent, Config, FitToScreen, FlipTile, FontHandle, GlobalScale, ImageList, ImageOf,
     ImagePath, ImageSize, ImageTile, LoadImagesEvent, MoveImageEvent, MyHelp, MyImage, MyText, MyTile,
     NewImageLoadedEvent, Position, PreservedView, ReloadImagesEvent, RemoveImageEvent, ReviewState, Rotation,
-    SaveCropped, Scale, ScreenColorSpace, TileRect, ViewRect, FALLBACK_MAX_TEXTURE_SIZE,
+    SaveCropped, Scale, ScreenColorSpace, Thumbnail, TileRect, ViewRect, FALLBACK_MAX_TEXTURE_SIZE, THUMBNAIL_SIZE,
 };
 
 // MARK: Image Loading
@@ -36,7 +36,7 @@ pub fn on_remove_image(
         };
         image_list.0.remove(slot);
 
-        // The image despawns with its tiles; its label is a separate entity (cursors are handled by sync_cursors)
+        // The image despawns with its tiles; its label is a separate entity (cursors and minimaps have their own sync systems)
         commands.entity(target).despawn();
         for (entity, owner) in &title_query {
             if owner.0 == target {
@@ -109,6 +109,8 @@ pub fn on_load_image(
             };
 
             let size = Vec2::new(image.width() as f32, image.height() as f32);
+            // Taken now, tiling consumes the image
+            let thumbnail = image.thumbnail(THUMBNAIL_SIZE, THUMBNAIL_SIZE);
             let mut tiles = Vec::new();
             for (rect, texture) in tile_textures(image, max_texture_size, &sampler) {
                 tiles.push(ImageTile {
@@ -119,8 +121,12 @@ pub fn on_load_image(
             if tiles.is_empty() {
                 continue;
             }
+            let Some(thumbnail) = to_texture(thumbnail) else {
+                continue;
+            };
             loaded_evw.write(NewImageLoadedEvent {
                 tiles,
+                thumbnail: images.add(thumbnail),
                 size,
                 path: path.clone(),
                 replace,
@@ -231,6 +237,7 @@ pub fn on_image_loaded(
                 ImagePath(ev.path.clone()),
                 ImageSize(ev.size),
                 ViewRect::default(),
+                Thumbnail(ev.thumbnail.clone()),
                 MyImage,
             ))
             .with_children(|parent| {
@@ -256,12 +263,15 @@ pub fn on_image_loaded(
                 ..default()
             },
             TextColor(config.text.font_color),
+            config.text.label_background(),
             TextLayout {
                 justify: Justify::Left,
                 ..default()
             },
             Node {
                 position_type: PositionType::Absolute,
+                // Room around the text for when the label has a background
+                padding: UiRect::horizontal(Val::Px(3.)),
                 ..default()
             },
             Visibility::Hidden,

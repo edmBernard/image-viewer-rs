@@ -12,10 +12,10 @@ use bevy::prelude::*;
 
 use crate::layout::CellGrid;
 use crate::{
-    AddMode, Config, GlobalRotation, GlobalScale, GridLayoutState, ImageList, LoadImagesEvent, MouseState,
-    MoveImageEvent, MultiCursorEnabled, MyAppState, MyImage, Position, RecordedPressedKey, ReviewState, Rotation,
-    SaveCropped, Scale, ScrollBehavior, ShortcutKeys, SwitchReviewToFileEvent, UiState, CTRL_KEYS, DIGIT_KEYS,
-    SHIFT_KEYS,
+    AddMode, Config, GlobalRotation, GlobalScale, GridLayoutState, ImageList, LoadImagesEvent, MinimapEnabled,
+    MouseState, MoveImageEvent, MultiCursorEnabled, MyAppState, MyImage, Position, RecordedPressedKey, ReviewState,
+    Rotation, SaveCropped, Scale, ScrollBehavior, ShortcutKeys, SwitchReviewToFileEvent, UiState, CTRL_KEYS,
+    DIGIT_KEYS, SHIFT_KEYS,
 };
 
 // MARK: Keyboard Handlers
@@ -227,6 +227,16 @@ pub fn key_toggle_cursor(
 ) {
     if shortcut_keys.input.just_pressed(config.shortcut.switch_cursor.clone()) {
         cursor_state.0 = !cursor_state.0;
+    }
+}
+
+pub fn key_toggle_minimap(
+    shortcut_keys: Res<ShortcutKeys>,
+    config: Res<Config>,
+    mut minimap_state: ResMut<MinimapEnabled>,
+) {
+    if shortcut_keys.input.just_pressed(config.shortcut.switch_minimap.clone()) {
+        minimap_state.0 = !minimap_state.0;
     }
 }
 

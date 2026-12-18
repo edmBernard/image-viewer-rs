@@ -59,9 +59,10 @@ Systems communicate via buffered events (`MessageWriter<T>` / `MessageReader<T>`
 Key event chains:
 - **Image loading**: `LoadImagesEvent { paths, replace }` -> `on_load_image()` decodes images -> `NewImageLoadedEvent` (first one flagged `replace` for a replacing batch) -> `on_image_loaded()` spawns entities -> `on_image_spawned()` triggers `FitToScreen`
 - **Layout**: `MoveImageEvent` triggers position/crop recalculation for all images
+- **Minimap**: `on_load_image()` keeps a downscaled `Thumbnail` of each image; `sync_minimaps()` spawns/despawns a `MyMinimap` per image following `MinimapEnabled`, `on_move_minimap()` places it in its cell and draws the frame from the image's `ViewRect`
 - **Review navigation**: `NavigateReviewEvent` -> loads new image set; `ActivateReviewEvent` -> extracts patterns from current images; `RefreshReviewEvent` -> rescans directory with edited regexes
 - **FLIP**: `ToggleFlipEvent` / `SetFlipReferenceEvent` -> `on_flip_request()` updates `FlipState` and starts a background thread computing the missing error maps -> `poll_flip_job()` attaches each finished map to its image (`FlipTile` on tiles, `FlipScore` on the image) -> `FlipChangedEvent` -> `on_flip_changed()` swaps the tile textures between original and map, and updates the labels
-- **Image management**: the `ImageList` resource holds image entities in display order; an image's index in it is its cell. Labels and cursors point to their image with `ImageOf(Entity)`. `RemoveImageEvent(Entity)` despawns the image and its label/cursor; reordering moves the entry in `ImageList` and sends `MoveImageEvent`
+- **Image management**: the `ImageList` resource holds image entities in display order; an image's index in it is its cell. Labels, cursors and minimaps point to their image with `ImageOf(Entity)`. `RemoveImageEvent(Entity)` despawns the image and its label/cursor; reordering moves the entry in `ImageList` and sends `MoveImageEvent`
 
 ### Configuration
 

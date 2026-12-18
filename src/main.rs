@@ -39,11 +39,12 @@ use crate::flip_mode::{key_toggle_flip, on_flip_changed, on_flip_request, poll_f
 use crate::input::{
     change_global_rotation, change_global_zoom, change_layout_on_click, change_rotation_individually, change_top_image,
     change_zoom_individually, cursor_move, file_drop, key_change_layout, key_save_cropped, key_toggle_add_mode,
-    key_toggle_cursor, mouse_button_input, record_pressed_key, scroll_events, toggle_help, track_shortcut_keys,
+    key_toggle_cursor, key_toggle_minimap, mouse_button_input, record_pressed_key, scroll_events, toggle_help,
+    track_shortcut_keys,
 };
 use crate::layout::{
     change_image_title_style, fit_to_screen, on_image_spawned, on_move_cursor, on_move_image, on_move_image_title,
-    on_resize_system, reset_scales, sync_cursors,
+    on_move_minimap, on_resize_system, reset_scales, sync_cursors, sync_minimaps,
 };
 use crate::loading::{change_sampler, on_image_loaded, on_load_image, on_reload_images, on_remove_image, save_cropped};
 use crate::review_mode::{on_activate_review, on_navigate_review, on_refresh_review, on_switch_review_to_file};
@@ -63,6 +64,9 @@ struct Args {
 
 // Largest 2D texture side assumed when the render device isn't available yet (most Apple GPUs on Metal).
 // Otherwise the device limit is used. Wider or taller images are split into tiles.
+// Longest side of a minimap thumbnail, in pixels
+const THUMBNAIL_SIZE: u32 = 256;
+
 const FALLBACK_MAX_TEXTURE_SIZE: u32 = 16384;
 
 const CTRL_KEYS: [KeyCode; 2] = [KeyCode::ControlLeft, KeyCode::ControlRight];
@@ -170,20 +174,27 @@ struct ConfigShortcut {
     // default so config files written before this shortcut existed keep loading
     #[serde(default = "default_toggle_flip")]
     toggle_flip: Key,
+    #[serde(default = "default_switch_minimap")]
+    switch_minimap: Key,
 }
 
 fn default_toggle_flip() -> Key {
     Key::Character("f".into())
 }
 
+fn default_switch_minimap() -> Key {
+    Key::Character("m".into())
+}
+
 impl ConfigShortcut {
     // Labelled shortcuts, in the order shown in the settings panel
-    fn entries_mut(&mut self) -> [(&'static str, &mut Key); 8] {
+    fn entries_mut(&mut self) -> [(&'static str, &mut Key); 9] {
         [
             ("Save Crop:", &mut self.save_crop_image),
             ("Local Zoom Modifier:", &mut self.local_zoom_modifier),
             ("Local Rotate Modifier:", &mut self.local_rotate_modifier),
-            ("Change Cursor:", &mut self.switch_cursor),
+            ("Toggle Cursor:", &mut self.switch_cursor),
+            ("Toggle Minimap:", &mut self.switch_minimap),
             ("Rotate:", &mut self.rotate_images),
             ("Add Images:", &mut self.add_images),
             ("Change Layout:", &mut self.switch_layout),
@@ -196,6 +207,25 @@ impl ConfigShortcut {
 struct ConfigText {
     font_size: f32,
     font_color: Color,
+    // Box behind the image name, for images where the text alone is hard to read
+    #[serde(default)]
+    background: bool,
+    #[serde(default = "default_background_color")]
+    background_color: Color,
+}
+
+fn default_background_color() -> Color {
+    Color::srgba(0., 0., 0., 0.6)
+}
+
+impl ConfigText {
+    fn label_background(&self) -> BackgroundColor {
+        if self.background {
+            BackgroundColor(self.background_color)
+        } else {
+            BackgroundColor(Color::NONE)
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -317,6 +347,7 @@ fn main() -> Result<()> {
         .insert_resource(GlobalRotation(0))
         .insert_resource(AddMode(false))
         .insert_resource(MultiCursorEnabled(false))
+        .insert_resource(MinimapEnabled(false))
         .insert_resource(RecordedPressedKey(None))
         .init_resource::<ShortcutKeys>()
         .insert_resource(GridLayoutState {
@@ -401,6 +432,9 @@ fn main() -> Result<()> {
                 change_global_rotation,
                 key_toggle_cursor,
                 sync_cursors,
+                key_toggle_minimap,
+                sync_minimaps,
+                on_move_minimap.after(on_move_image),
                 reset_scales,
                 fit_to_screen,
                 key_save_cropped,
@@ -473,6 +507,9 @@ fn main() -> Result<()> {
 // MARK: State Struct
 #[derive(Debug, Resource)]
 struct MultiCursorEnabled(bool);
+
+#[derive(Debug, Resource)]
+struct MinimapEnabled(bool);
 
 // Screen area not yet consumed by egui panels. Panels are drawn inside a root
 // Ui and stack by shrinking its available rect, but our panels are spread over
@@ -664,7 +701,7 @@ struct FlipJob {
 }
 
 // MARK: Components
-// Links a label or cursor entity to the image it belongs to
+// Links a label, cursor or minimap entity to the image it belongs to
 #[derive(Component)]
 struct ImageOf(Entity);
 
@@ -686,6 +723,18 @@ struct MyCursor;
 
 #[derive(Component)]
 struct MyImage;
+
+// Overview of an image in the corner of its cell, with a frame around the part on screen
+#[derive(Component)]
+struct MyMinimap;
+
+// One side of the minimap frame: the direction from the frame center to that side
+#[derive(Component)]
+struct MinimapBar(Vec2);
+
+// Downscaled copy of the whole image, shown by its minimap
+#[derive(Component)]
+struct Thumbnail(Handle<Image>);
 
 // Full image size in pixels. The image entity has no Sprite of its own (the texture lives on tile children).
 #[derive(Component)]
@@ -756,6 +805,7 @@ struct ImageTile {
 #[derive(Message)]
 struct NewImageLoadedEvent {
     tiles: Vec<ImageTile>,
+    thumbnail: Handle<Image>,
     size: Vec2,
     path: String,
     replace: bool,
@@ -896,6 +946,7 @@ fn help_string(shortcut: &ConfigShortcut) -> String {
     let rotate = key_label(&shortcut.local_rotate_modifier);
     let add = key_label(&shortcut.add_images);
     let cursor = key_label(&shortcut.switch_cursor);
+    let minimap = key_label(&shortcut.switch_minimap);
     let save = key_label(&shortcut.save_crop_image);
     let flip = key_label(&shortcut.toggle_flip);
     format!(
@@ -910,6 +961,7 @@ fn help_string(shortcut: &ConfigShortcut) -> String {
     {rotate} + Left/Right click: rotate CW/CCW the hovered image only
     {add}: Toggle 'Add Mode' (dropped images are added instead of replacing)
     {cursor}: Toggle multi cursor
+    {minimap}: Toggle minimap (shown on images larger than their cell)
     {save}: Save image to disk with the displayed crop (suffixed by _crop)
     {flip}: Toggle FLIP error maps against the reference image
     H: Toggle Interface

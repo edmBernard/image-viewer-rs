@@ -3,13 +3,22 @@
 use std::f32::consts::{PI, TAU};
 
 use bevy::prelude::*;
+use bevy::window::RequestRedraw;
 use bevy::window::WindowResized;
 
 use crate::{
     ChangeTitleStyleEvent, Config, FitToScreen, GlobalRotation, GlobalScale, GridLayout, GridLayoutState, ImageList,
-    ImageOf, ImageSize, MouseState, MoveImageEvent, MultiCursorEnabled, MyCursor, MyImage, MyText, MyTile, Position,
-    PreservedView, ResetScales, Rotation, Scale, TileRect, ViewRect,
+    ImageOf, ImageSize, MinimapBar, MinimapEnabled, MouseState, MoveImageEvent, MultiCursorEnabled, MyCursor, MyImage,
+    MyMinimap, MyText, MyTile, Position, PreservedView, ResetScales, Rotation, Scale, Thumbnail, TileRect, ViewRect,
 };
+
+// Longest side of a minimap on screen: a share of its cell, up to a maximum
+const MINIMAP_CELL_RATIO: f32 = 0.3;
+const MINIMAP_MAX_SIZE: f32 = 160.;
+const MINIMAP_MARGIN: f32 = 8.;
+// Thickness of the white border and of the black line around it, as a share of the longest side
+const MINIMAP_BORDER: f32 = 1. / MINIMAP_MAX_SIZE;
+const MINIMAP_OUTLINE: f32 = 1. / MINIMAP_MAX_SIZE;
 
 // MARK: Layout & Positioning
 pub fn on_move_image(
@@ -128,8 +137,9 @@ pub fn on_move_image_title(
         };
         let cell = grid.cell(slot);
         node.top = Val::Px(cell.min.y + 2.);
-        node.left = Val::Px(cell.min.x + 5.);
-        node.width = Val::Px(cell.width());
+        node.left = Val::Px(cell.min.x + 2.);
+        // No fixed width: the node hugs the text, so does its background
+        node.max_width = Val::Px(cell.width() - 4.);
         visibility.set_if_neq(grid.visibility(slot));
     }
 }
@@ -137,15 +147,16 @@ pub fn on_move_image_title(
 pub fn change_image_title_style(
     mut change_style_evr: MessageReader<ChangeTitleStyleEvent>,
     config: Res<Config>,
-    mut text_query: Query<(&mut TextFont, &mut TextColor), With<MyText>>,
+    mut text_query: Query<(&mut TextFont, &mut TextColor, &mut BackgroundColor), With<MyText>>,
 ) {
     if change_style_evr.is_empty() {
         return;
     }
     change_style_evr.clear();
 
-    for (mut text_font, mut text_color) in &mut text_query {
+    for (mut text_font, mut text_color, mut background_color) in &mut text_query {
         *text_color = TextColor(config.text.font_color);
+        *background_color = config.text.label_background();
         text_font.font_size = FontSize::Px(config.text.font_size);
     }
 }
@@ -312,6 +323,157 @@ pub fn sync_cursors(
                     ));
                 }
             });
+    }
+}
+
+// MARK: Minimap
+// MinimapEnabled is the source of truth, minimaps follow the image list the same way cursors do
+pub fn sync_minimaps(
+    mut commands: Commands,
+    minimap_query: Query<(Entity, &ImageOf), With<MyMinimap>>,
+    image_query: Query<(&ImageSize, &Thumbnail), With<MyImage>>,
+    minimap_state: Res<MinimapEnabled>,
+    image_list: Res<ImageList>,
+    mut redraw_evw: MessageWriter<RequestRedraw>,
+) {
+    let mut has_minimap = Vec::new();
+    for (entity, owner) in &minimap_query {
+        if minimap_state.0 && image_list.slot(owner.0).is_some() {
+            has_minimap.push(owner.0);
+        } else {
+            commands.entity(entity).despawn();
+        }
+    }
+    if !minimap_state.0 {
+        return;
+    }
+
+    for &image_entity in &image_list.0 {
+        if has_minimap.contains(&image_entity) {
+            continue;
+        }
+        // Images spawned this frame are listed before their components exist
+        let Ok((image_size, thumbnail)) = image_query.get(image_entity) else {
+            continue;
+        };
+        let image_size = image_size.0;
+        // Children are laid out in image pixels, on_move_minimap scales the whole thing down.
+        // Above the images and below the cursors.
+        commands
+            .spawn((
+                Transform::from_translation(Vec3::new(0., 0., 0.5)),
+                Visibility::Hidden,
+                ImageOf(image_entity),
+                MyMinimap,
+            ))
+            .with_children(|parent| {
+                // White border with a black line around it, so the minimap stands out
+                // from the image behind it whether that one is dark or bright
+                let longest_side = image_size.max_element();
+                let borders = [
+                    (Color::BLACK, MINIMAP_BORDER + MINIMAP_OUTLINE, 0.),
+                    (Color::WHITE, MINIMAP_BORDER, 0.05),
+                ];
+                for (color, thickness, z) in borders {
+                    parent.spawn((
+                        Sprite {
+                            color,
+                            custom_size: Some(image_size + 2. * thickness * longest_side),
+                            ..default()
+                        },
+                        Transform::from_translation(Vec3::new(0., 0., z)),
+                    ));
+                }
+                parent.spawn((
+                    Sprite {
+                        image: thumbnail.0.clone(),
+                        custom_size: Some(image_size),
+                        ..default()
+                    },
+                    Transform::from_translation(Vec3::new(0., 0., 0.1)),
+                ));
+                for side in [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y] {
+                    parent.spawn((
+                        Sprite {
+                            color: Color::srgb(1., 0.2, 0.2),
+                            ..default()
+                        },
+                        Transform::from_translation(Vec3::new(0., 0., 0.2)),
+                        MinimapBar(side),
+                    ));
+                }
+            });
+        // It gets placed next frame, which wouldn't come without new input
+        redraw_evw.write(RequestRedraw);
+    }
+}
+
+pub fn on_move_minimap(
+    windows: Query<&Window>,
+    mut minimap_query: Query<(&ImageOf, &mut Transform, &mut Visibility, &Children), With<MyMinimap>>,
+    mut bars: Query<(&MinimapBar, &mut Sprite, &mut Transform), Without<MyMinimap>>,
+    image_query: Query<(&ImageSize, &ViewRect, &Rotation), With<MyImage>>,
+    global_rotation: Res<GlobalRotation>,
+    layout_state: Res<GridLayoutState>,
+    image_list: Res<ImageList>,
+    config: Res<Config>,
+) {
+    let window = windows.single().unwrap();
+    if window.width() == 0. || window.height() == 0. {
+        return;
+    }
+    let grid = CellGrid::new(window, &layout_state, image_list.0.len(), config.misc.grid_width);
+
+    for (owner, mut transform, mut visibility, children) in &mut minimap_query {
+        let Some(slot) = image_list.slot(owner.0) else {
+            continue;
+        };
+        let Ok((image_size, view_rect, rotation)) = image_query.get(owner.0) else {
+            continue;
+        };
+        let Some(view) = view_rect.0 else {
+            continue;
+        };
+        let image_size = image_size.0;
+
+        // Nothing to locate when the whole image is on screen
+        let fully_shown = view.size().cmpge(image_size - 0.5).all();
+        if fully_shown || grid.visibility(slot) == Visibility::Hidden {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        }
+        visibility.set_if_neq(Visibility::Visible);
+
+        let cell = grid.cell(slot);
+        let longest_side = (cell.size().min_element() * MINIMAP_CELL_RATIO).min(MINIMAP_MAX_SIZE);
+        let factor = longest_side / image_size.max_element();
+        let rotation_total = global_rotation.0 + rotation.0;
+        let shown_size = if rotation_total % 2 == 0 {
+            image_size * factor
+        } else {
+            image_size.yx() * factor
+        };
+
+        // Top right corner of the cell, below the line of the label
+        let corner = Vec2::new(
+            cell.max.x - MINIMAP_MARGIN,
+            cell.min.y + MINIMAP_MARGIN + config.text.font_size * 1.5,
+        );
+        let center = corner + shown_size * Vec2::new(-0.5, 0.5);
+        transform.translation = grid.to_world(center).extend(transform.translation.z);
+        transform.scale = Vec2::splat(factor).extend(1.);
+        transform.rotation = Quat::from_rotation_z(-TAU / 4. * rotation_total as f32);
+
+        // The frame is in image pixels like the rest; its bars keep the same thickness on screen
+        let frame_center = (view.center() - image_size / 2.) * Vec2::new(1., -1.);
+        let thickness = 2. / factor;
+        for child in children.iter() {
+            let Ok((bar, mut sprite, mut bar_transform)) = bars.get_mut(child) else {
+                continue;
+            };
+            bar_transform.translation = (frame_center + bar.0 * view.size() / 2.).extend(bar_transform.translation.z);
+            sprite.custom_size = Some(view.size() * bar.0.yx().abs() + thickness);
+        }
     }
 }
 

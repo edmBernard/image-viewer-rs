@@ -10,10 +10,11 @@ use crate::flip::ColorMap;
 use crate::flip_mode::viewing_pixels_per_degree;
 use crate::{
     get_short_name, key_label, ActivateReviewEvent, AddMode, ChangeSamplerEvent, ChangeTitleStyleEvent, Config,
-    FitToScreen, FlipState, GlobalScale, GridLayout, GridLayoutState, ImageList, ImagePath, MoveImageEvent,
-    MultiCursorEnabled, MyAppState, MyImage, NavigateReviewEvent, RecomputeFlipEvent, RecordedPressedKey,
-    RefreshReviewEvent, ReloadImagesEvent, RemoveImageEvent, ResetScales, ReviewState, SamplerMode, SaveCropped,
-    SaveSettingsEvent, ScreenColorSpace, ScrollBehavior, SetFlipReferenceEvent, ToggleFlipEvent, UiPanelArea, UiState,
+    FitToScreen, FlipState, GlobalScale, GridLayout, GridLayoutState, ImageList, ImagePath, MinimapEnabled,
+    MoveImageEvent, MultiCursorEnabled, MyAppState, MyImage, NavigateReviewEvent, RecomputeFlipEvent,
+    RecordedPressedKey, RefreshReviewEvent, ReloadImagesEvent, RemoveImageEvent, ResetScales, ReviewState, SamplerMode,
+    SaveCropped, SaveSettingsEvent, ScreenColorSpace, ScrollBehavior, SetFlipReferenceEvent, ToggleFlipEvent,
+    UiPanelArea, UiState,
 };
 
 // MARK: Panel Root
@@ -193,6 +194,7 @@ pub fn ui_settings_menu(
     mut recorded_key: ResMut<RecordedPressedKey>,
     ui_state: Res<UiState>,
     mut cursor_state: ResMut<MultiCursorEnabled>,
+    mut minimap_state: ResMut<MinimapEnabled>,
     mut change_title_style_evw: MessageWriter<ChangeTitleStyleEvent>,
     mut save_settings_evw: MessageWriter<SaveSettingsEvent>,
     mut change_sampler_evw: MessageWriter<ChangeSamplerEvent>,
@@ -319,6 +321,7 @@ pub fn ui_settings_menu(
                 });
 
                 ui.checkbox(&mut cursor_state.0, "Enable Multi Cursor");
+                ui.checkbox(&mut minimap_state.0, "Enable Minimap");
 
                 ui.horizontal(|ui| {
                     ui.label("Grid Width:");
@@ -347,6 +350,16 @@ pub fn ui_settings_menu(
                         ));
                     });
                     config.text.font_color = Color::LinearRgba(LinearRgba::from_f32_array(color_vec));
+                    let mut background_vec = config.text.background_color.to_linear().to_f32_array();
+                    ui.horizontal(|ui| {
+                        if ui.checkbox(&mut config.text.background, "Background:").changed() {
+                            change_title_style_evw.write(ChangeTitleStyleEvent);
+                        }
+                        if ui.color_edit_button_rgba_unmultiplied(&mut background_vec).changed() {
+                            change_title_style_evw.write(ChangeTitleStyleEvent);
+                        }
+                    });
+                    config.text.background_color = Color::LinearRgba(LinearRgba::from_f32_array(background_vec));
                 });
 
                 CollapsingHeader::new("Short Cut").default_open(true).show(ui, |ui| {

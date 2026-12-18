@@ -63,6 +63,10 @@ Four layout modes are available:
 
 Press `C` to toggle synchronized cursors across all images. Useful for comparing the same region in different images.
 
+### Minimap
+
+Press `M` to toggle the minimap: an overview of each image in the top right corner of its cell, with a frame around the part currently on screen. It only appears on images that don't fit entirely in their cell.
+
 ### Image List Panel
 
 Click the hamburger icon (`☰`) in the bottom bar to open the image list panel on the left side. From there you can:
@@ -92,8 +96,10 @@ Click the gear icon (`⚙`) in the bottom bar to open the settings panel:
 - **Scroll behavior**: None, Move, or Zoom
 - **Interpolation**: Nearest or Bilinear texture sampling
 - **Multi cursor**: Toggle synchronized cursors
+- **Minimap**: Overview of each image showing the part on screen
 - **Grid width**: Set the number of columns in grid layout (0 = auto)
 - **Font size and color**: Customize the image filename display
+- **Filename background**: Box behind the image filename, for images where it is hard to read
 - **Keyboard shortcuts**: Click a shortcut button, then press a key to rebind it
 - **Save Settings**: Persist settings to `~/.image_viewer`
 
@@ -114,6 +120,7 @@ Press `H` to show/hide the entire UI (bottom bar, panels).
 | `E` + Left/Right click | Rotate hovered image CW/CCW |
 | `Z` + Left/Right click | Zoom in/out hovered image only |
 | `C` | Toggle multi cursor |
+| `M` | Toggle minimap |
 | `Q` | Toggle Add Mode |
 | `P` | Save cropped images to disk |
 | `H` | Toggle interface visibility |

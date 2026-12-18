@@ -16,12 +16,17 @@ rotate_images = { Character = "r" }
 add_images = { Character = "a" }
 # Shortcut to show/hide the FLIP error maps against the reference image
 toggle_flip = { Character = "f" }
+# Shortcut to toggle the minimap
+switch_minimap = { Character = "m" }
 
 [text]
 # Color of the image name shown in the corner
 font_color = { "Srgba"= { "red"= 0.0, "green"= 1.0, "blue"= 0.0, "alpha"= 1.0}}
 # Font size of the image name
 font_size = 16.0
+# Box behind the image name, for images where the text alone is hard to read
+background = false
+background_color = { "Srgba"= { "red"= 0.0, "green"= 0.0, "blue"= 0.0, "alpha"= 0.6}}
 
 [hdr]
 enabled = false
