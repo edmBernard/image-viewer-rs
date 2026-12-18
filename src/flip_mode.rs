@@ -376,7 +376,7 @@ pub fn on_flip_changed(
     flip_state: Res<FlipState>,
     mut commands: Commands,
     mut tile_query: Query<(Entity, &FlipTile, &mut Sprite), With<MyTile>>,
-    image_query: Query<(Entity, &ImagePath, Option<&FlipScore>), With<MyImage>>,
+    image_query: Query<(Entity, &ImagePath, &ImageSize, Option<&FlipScore>), With<MyImage>>,
     mut text_query: Query<(&ImageOf, &mut Text), With<MyText>>,
 ) {
     if flip_changed_evr.is_empty() {
@@ -400,7 +400,7 @@ pub fn on_flip_changed(
             sprite.image = handle.clone();
         }
     }
-    for (entity, _, score) in &image_query {
+    for (entity, _, _, score) in &image_query {
         let Some(score) = score else {
             continue;
         };
@@ -409,8 +409,15 @@ pub fn on_flip_changed(
         }
     }
 
+    let mut reference_size = None;
+    if let Some(reference) = flip_state.reference {
+        if let Ok((_, _, size, _)) = image_query.get(reference) {
+            reference_size = Some(size.0);
+        }
+    }
+
     for (owner, mut text) in &mut text_query {
-        let Ok((image, path, score)) = image_query.get(owner.0) else {
+        let Ok((image, path, size, score)) = image_query.get(owner.0) else {
             continue;
         };
         let name = get_short_name(&path.0).unwrap_or("");
@@ -433,8 +440,15 @@ pub fn on_flip_changed(
             format!("{name}\n[FLIP mean: {mean:.4}]")
         } else if computing {
             format!("{name}\n[FLIP computing...]")
+        } else if reference_size.is_some_and(|reference_size| reference_size != size.0) {
+            // Says why, a size mismatch isn't something one sees at a glance once images are fit to their cell
+            let reference_size = reference_size.unwrap_or_default();
+            format!(
+                "{name}\n[no FLIP map: {}x{}, reference is {}x{}]",
+                size.0.x, size.0.y, reference_size.x, reference_size.y
+            )
         } else {
-            format!("{name}\n[no FLIP map]")
+            format!("{name}\n[FLIP failed]")
         };
         if text.0 != label {
             text.0 = label;
