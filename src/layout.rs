@@ -9,7 +9,7 @@ use bevy::window::WindowResized;
 use crate::{
     ChangeTitleStyleEvent, Config, FitToScreen, GlobalRotation, GlobalScale, GridLayout, GridLayoutState, ImageList,
     ImageOf, ImageSize, MinimapBar, MouseState, MoveImageEvent, MultiCursorEnabled, MyCursor, MyImage, MyMinimap,
-    MyText, MyTile, Position, PreservedView, ResetScales, Rotation, Scale, Thumbnail, TileRect, ViewRect,
+    MyText, MyTile, Position, PreservedView, ResetScales, Rotation, Scale, SplitState, Thumbnail, TileRect, ViewRect,
 };
 
 // Longest side of a minimap on screen: a share of its cell, up to a maximum
@@ -20,8 +20,35 @@ const MINIMAP_MARGIN: f32 = 8.;
 const MINIMAP_BORDER: f32 = 1. / MINIMAP_MAX_SIZE;
 const MINIMAP_OUTLINE: f32 = 1. / MINIMAP_MAX_SIZE;
 
+// Reuse the reference textures across cells. These sprites have world transforms
+// of their own so the reference image can stay hidden in its original slot.
+#[derive(Component)]
+pub struct SplitCopy;
+
+// Clip in image coordinates, keeping the full view center for positioning.
+fn split_clip(mut view: Rect, cell_size: Vec2, scale: f32, rotation: i32, split: &SplitState, reference: bool) -> Rect {
+    if split.preview {
+        return if reference { view } else { Rect::default() };
+    }
+    // The screen's left edge maps to a different image edge after rotation.
+    let turn = rotation.rem_euclid(4);
+    let axis = turn as usize % 2;
+    let flipped = turn == 1 || turn == 2;
+    let offset = (split.position - 0.5) * cell_size.x / scale;
+    let boundary = view.center()[axis] + if flipped { -offset } else { offset };
+    if reference ^ flipped {
+        view.max[axis] = view.max[axis].min(boundary);
+    } else {
+        view.min[axis] = view.min[axis].max(boundary);
+    }
+    view
+}
+
 // MARK: Layout & Positioning
 pub fn on_move_image(
+    mut commands: Commands,
+    split: Res<SplitState>,
+    copies: Query<Entity, With<SplitCopy>>,
     mut move_image_evr: MessageReader<MoveImageEvent>,
     windows: Query<&Window>,
     mut sprite_position: Query<
@@ -55,6 +82,7 @@ pub fn on_move_image(
         return;
     }
     let grid = CellGrid::new(window, &layout_state, image_list.0.len(), config.misc.grid_width);
+    let mut copies = copies.iter();
     for (slot, &entity) in image_list.0.iter().enumerate() {
         // Images spawned this frame are listed before their components exist
         let Ok((position, scale, rotation, image_size, mut view_rect, mut transform, mut visibility, children)) =
@@ -91,13 +119,20 @@ pub fn on_move_image(
         let view = cell.intersect(image_crop);
         view_rect.0 = Some(view);
 
+        let reference = grid.reference == Some(slot);
+        let clip = if grid.reference.is_some() {
+            split_clip(view, cell_size, transform.scale.x, rotation_total, &split, reference)
+        } else {
+            view
+        };
+
         // Each tile shows its share of the view, offset from the view center in image pixels.
         // The parent transform applies scale and rotation, so child translations stay in image space.
         for child in children.iter() {
             let Ok((tile, mut sprite, mut tile_transform, mut tile_visibility)) = tiles.get_mut(child) else {
                 continue;
             };
-            let tile_view = view.intersect(tile.0);
+            let tile_view = clip.intersect(tile.0);
             if tile_view.is_empty() {
                 *tile_visibility = Visibility::Hidden;
                 continue;
@@ -108,10 +143,29 @@ pub fn on_move_image(
                 max: tile_view.max - tile.0.min,
             });
             tile_transform.translation = ((tile_view.center() - view.center()) * Vec2::new(1., -1.)).extend(0.);
+
+            if reference {
+                for candidate in 0..image_list.0.len() {
+                    if grid.visibility(candidate) == Visibility::Hidden {
+                        continue;
+                    }
+                    let mut world = transform.mul_transform(*tile_transform);
+                    world.translation +=
+                        (grid.to_world(grid.cell(candidate).center()) - transform.translation.truncate()).extend(0.);
+                    if let Some(copy) = copies.next() {
+                        commands.entity(copy).insert((sprite.clone(), world));
+                    } else {
+                        commands.spawn((SplitCopy, sprite.clone(), world));
+                    }
+                }
+            }
         }
 
         // Make visible after positioning (sprites start hidden to avoid flash at native resolution)
         visibility.set_if_neq(grid.visibility(slot));
+    }
+    for unused in copies {
+        commands.entity(unused).despawn();
     }
 }
 
@@ -135,6 +189,11 @@ pub fn on_move_image_title(
         let Some(slot) = image_list.slot(owner.0) else {
             continue;
         };
+        // Split draws a title inside each half of every comparison cell.
+        if layout_state.split_reference.is_some() {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        }
         let cell = grid.cell(slot);
         node.top = Val::Px(cell.min.y + 2.);
         node.left = Val::Px(cell.min.x + 2.);
@@ -205,6 +264,7 @@ pub struct CellGrid {
     window_size: Vec2,
     layout: GridLayout,
     selected: usize,
+    reference: Option<usize>,
     num_images: usize,
     grid_width: i32,
 }
@@ -215,13 +275,30 @@ impl CellGrid {
             window_size: window.size(),
             layout: layout_state.layout,
             selected: layout_state.index,
+            // When both halves show the same image, draw it once beneath the normal Split overlay.
+            reference: layout_state
+                .split_reference
+                .filter(|&slot| layout_state.layout != GridLayout::Stack || layout_state.index != slot)
+                .filter(|&slot| slot < num_images && num_images > 1),
             num_images,
             grid_width,
         }
     }
 
     pub fn cell(&self, slot: usize) -> Rect {
-        let n = self.num_images as f32;
+        let mut n = self.num_images as f32;
+        let mut slot = slot;
+        if let Some(reference) = self.reference {
+            n -= 1.;
+            slot = if slot == reference {
+                0
+            } else {
+                slot - usize::from(slot > reference)
+            };
+        }
+        if n == 1. && self.reference.is_some() {
+            return Rect::from_corners(Vec2::ZERO, self.window_size);
+        }
         let size = self.window_size;
         let (min, cell_size) = match self.layout {
             GridLayout::Horizontal => {
@@ -250,7 +327,7 @@ impl CellGrid {
 
     // Only the selected image is shown in Stack layout
     pub fn visibility(&self, slot: usize) -> Visibility {
-        if self.layout == GridLayout::Stack && slot != self.selected {
+        if self.reference == Some(slot) || (self.layout == GridLayout::Stack && slot != self.selected) {
             Visibility::Hidden
         } else {
             Visibility::Visible
@@ -262,7 +339,7 @@ impl CellGrid {
         if self.layout == GridLayout::Stack {
             return (self.selected < self.num_images).then_some(self.selected);
         }
-        (0..self.num_images).find(|&slot| self.cell(slot).contains(pos))
+        (0..self.num_images).find(|&slot| self.reference != Some(slot) && self.cell(slot).contains(pos))
     }
 
     // Window position to world position (origin at the window center, y up)

@@ -38,6 +38,17 @@ Press `M` or select **Enable Minimap** in Settings. When an image is too large t
 
 The minimap is off by default. Click **Save Settings** to remember your choice, even if you changed it with `M`. The setting is stored as `minimap_enabled` under `[misc]`.
 
+## Split Comparison
+
+Open two images and press `S` or click **Split** in the bottom bar. The first image appears on the left as the reference. Choose a different image from the **Ref** dropdown at any time. Split and FLIP share the same reference.
+
+- Drag the divider to reveal more of either image. Drag elsewhere to pan both images. The divider keeps its position until you restart the viewer.
+- Each side shows its filename using your **Style** settings.
+- Hold Space to see the reference alone. Release it to restore the split.
+- Press `S` again or Escape to exit.
+
+With more than two images, each candidate shares a cell with the reference. Dragging one divider moves them all. In Stack layout, use the numbered buttons or `Shift + 1..9` to select any image. Selecting the reference shows it on both sides and keeps the divider in place.
+
 ## FLIP Comparison
 
 FLIP highlights perceptual differences between a reference image and each of the other images.

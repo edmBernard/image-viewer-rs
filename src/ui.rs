@@ -9,11 +9,12 @@ use bevy_egui::{egui, EguiContexts};
 use crate::flip::ColorMap;
 use crate::flip_mode::viewing_pixels_per_degree;
 use crate::{
-    get_short_name, key_label, ActivateReviewEvent, AddMode, ChangeSamplerEvent, ChangeTitleStyleEvent, Config,
-    FitToScreen, FlipState, GlobalScale, GridLayout, GridLayoutState, ImageList, ImagePath, MoveImageEvent,
-    MultiCursorEnabled, MyAppState, MyImage, NavigateReviewEvent, RecomputeFlipEvent, RecordedPressedKey,
-    RefreshReviewEvent, ReloadImagesEvent, RemoveImageEvent, ResetScales, ReviewState, SamplerMode, SaveCropped,
-    SaveSettingsEvent, ScreenColorSpace, ScrollBehavior, SetFlipReferenceEvent, ToggleFlipEvent, UiPanelArea, UiState,
+    get_short_name, key_label, ActivateReviewEvent, AddMode, ChangeSamplerEvent, ChangeTitleStyleEvent,
+    ComparisonEvent, ComparisonMode, ComparisonState, Config, FitToScreen, GlobalScale, GridLayout, GridLayoutState,
+    ImageList, ImagePath, MoveImageEvent, MultiCursorEnabled, MyAppState, MyImage, NavigateReviewEvent,
+    RecomputeFlipEvent, RecordedPressedKey, RefreshReviewEvent, ReloadImagesEvent, RemoveImageEvent, ResetScales,
+    ReviewState, SamplerMode, SaveCropped, SaveSettingsEvent, ScreenColorSpace, ScrollBehavior, SplitState,
+    UiPanelArea, UiState,
 };
 
 // MARK: Panel Root
@@ -79,9 +80,8 @@ pub fn ui_bottom_menu(
     mut activate_evw: MessageWriter<ActivateReviewEvent>,
     mut panel_area: ResMut<UiPanelArea>,
     (image_list, paths): (Res<ImageList>, Query<&ImagePath>),
-    flip_state: Res<FlipState>,
-    mut toggle_flip_evw: MessageWriter<ToggleFlipEvent>,
-    mut flip_reference_evw: MessageWriter<SetFlipReferenceEvent>,
+    comparison: Res<ComparisonState>,
+    mut comparison_evw: MessageWriter<ComparisonEvent>,
 ) {
     if ui_state.visible {
         let Ok(ctx) = contexts.ctx_mut() else { return };
@@ -120,7 +120,7 @@ pub fn ui_bottom_menu(
                         fit_to_screen_evw.write(FitToScreen);
                     }
 
-                    let reference = flip_state.reference.and_then(|image| image_list.slot(image));
+                    let reference = comparison.reference.and_then(|image| image_list.slot(image));
                     // Always 10 buttons so the bar doesn't move; the ones without an image are disabled
                     for i in 0..10 {
                         let mut state = i == layout_state.index;
@@ -141,7 +141,7 @@ pub fn ui_bottom_menu(
                                 move_image_evw.write(MoveImageEvent);
                             }
                             if reference == Some(i) {
-                                response.on_hover_text("FLIP reference");
+                                response.on_hover_text("Comparison reference");
                             }
                         });
                     }
@@ -179,20 +179,36 @@ pub fn ui_bottom_menu(
                     }
 
                     ui.separator();
-                    let mut flip_shown = flip_state.shown;
-                    if ui
-                        .toggle_value(&mut flip_shown, "FLIP")
-                        .on_hover_text("Show the FLIP error map of each image against the reference image")
-                        .changed()
-                    {
-                        toggle_flip_evw.write(ToggleFlipEvent);
+                    for (mode, label, tip) in [
+                        (
+                            ComparisonMode::Split,
+                            "Split",
+                            "Drag the divider to compare images.\nHold Space for the reference. Press Esc to exit.",
+                        ),
+                        (
+                            ComparisonMode::Flip,
+                            "FLIP",
+                            "Show the FLIP error map of each image against the reference image",
+                        ),
+                    ] {
+                        let active = comparison.mode == mode;
+                        let response = ui
+                            .add_enabled(image_list.0.len() > 1, egui::Button::selectable(active, label))
+                            .on_hover_text(tip);
+                        if response.clicked() {
+                            comparison_evw.write(ComparisonEvent::Mode(if active {
+                                ComparisonMode::Off
+                            } else {
+                                mode
+                            }));
+                        }
                     }
                     let label = match reference {
                         Some(slot) => format!("Ref {}", slot + 1),
                         None => "Ref".to_string(),
                     };
                     ui.add_enabled_ui(!image_list.0.is_empty(), |ui| {
-                        egui::ComboBox::from_id_salt("flip_reference")
+                        egui::ComboBox::from_id_salt("comparison_reference")
                             .width(0.)
                             .selected_text(label)
                             .show_ui(ui, |ui| {
@@ -206,12 +222,12 @@ pub fn ui_bottom_menu(
                                         .clicked()
                                         && reference != Some(slot)
                                     {
-                                        flip_reference_evw.write(SetFlipReferenceEvent(image));
+                                        comparison_evw.write(ComparisonEvent::Reference(image));
                                     }
                                 }
                             })
                             .response
-                            .on_hover_text("Choose the FLIP reference image");
+                            .on_hover_text("Choose the reference for Split and FLIP");
                     });
                 },
             );
@@ -604,4 +620,172 @@ pub fn ui_review_panel(
             }
         });
     });
+}
+
+// MARK: Comparison
+pub fn ui_split(
+    mut contexts: EguiContexts,
+    mut area: ResMut<UiPanelArea>,
+    ui_state: Res<UiState>,
+    windows: Query<&Window>,
+    layout: Res<GridLayoutState>,
+    images: Res<ImageList>,
+    paths: Query<&ImagePath>,
+    config: Res<Config>,
+    comparison: Res<ComparisonState>,
+    mut split: ResMut<SplitState>,
+    mut moves: MessageWriter<MoveImageEvent>,
+) {
+    area.dividers.clear();
+    if !ui_state.visible || layout.split_reference.is_none() || images.0.len() < 2 {
+        return;
+    }
+    let Ok(ctx) = contexts.ctx_mut() else { return };
+    let mut root = PanelRootUi::new(ctx, "comparison", &mut area);
+    let grid = crate::layout::CellGrid::new(
+        windows.single().unwrap(),
+        &layout,
+        images.0.len(),
+        config.misc.grid_width,
+    );
+    let canvas = root.available_rect_before_wrap();
+    root.set_clip_rect(canvas);
+    let mut next = *split;
+    for (slot, &image) in images.0.iter().enumerate() {
+        if grid.visibility(slot) == Visibility::Hidden {
+            continue;
+        }
+        let cell = grid.cell(slot);
+        let rect = egui::Rect::from_min_max(egui::pos2(cell.min.x, cell.min.y), egui::pos2(cell.max.x, cell.max.y));
+        let visible = rect.intersect(canvas);
+        if !visible.is_positive() {
+            continue;
+        }
+        let boundary = rect.left() + split.position * rect.width();
+        for (index, reference) in [(comparison.reference_slot, true), (slot, false)] {
+            if split.preview && !reference {
+                continue;
+            }
+            let mut bounds = visible;
+            if !split.preview {
+                if reference {
+                    bounds.max.x = bounds.max.x.min(boundary);
+                } else {
+                    bounds.min.x = bounds.min.x.max(boundary);
+                }
+            }
+            let Some(&entity) = images.0.get(index) else { continue };
+            let Ok(path) = paths.get(entity) else { continue };
+            split_title(&root, bounds, get_short_name(&path.0).unwrap_or(&path.0), &config.text);
+        }
+        if split.preview {
+            continue;
+        }
+        let id = egui::Id::new(("divider", image));
+        let hit = split_divider(&root, id, rect, visible, &split, &mut next);
+        root.area.dividers.push(hit);
+    }
+    // Draw every divider at the same position as this frame's tiles.
+    if next != *split {
+        *split = next;
+        moves.write(MoveImageEvent);
+    }
+}
+
+fn split_title(ui: &egui::Ui, bounds: egui::Rect, name: &str, style: &crate::ConfigText) {
+    let bounds = bounds.shrink(2.);
+    if bounds.width() < style.font_size || bounds.height() < style.font_size + 6. {
+        return;
+    }
+    let painter = ui.painter().with_clip_rect(bounds);
+    let color = egui_color(style.font_color);
+    let galley = painter.layout_no_wrap(name.to_owned(), egui::FontId::proportional(style.font_size), color);
+    let pos = bounds.min + egui::Vec2::splat(3.);
+    if style.background {
+        let background = egui::Rect::from_min_size(pos, galley.size())
+            .expand(3.)
+            .intersect(bounds);
+        painter.rect_filled(background, 3., egui_color(style.background_color));
+    }
+    painter.galley(pos, galley, color);
+}
+
+fn egui_color(color: Color) -> egui::Color32 {
+    let [r, g, b, a] = color.to_srgba().to_u8_array();
+    egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+}
+
+fn split_divider(
+    ui: &egui::Ui,
+    id: egui::Id,
+    rect: egui::Rect,
+    visible: egui::Rect,
+    split: &SplitState,
+    next: &mut SplitState,
+) -> egui::Rect {
+    let boundary = rect.left() + split.position * rect.width();
+    let start = egui::pos2(boundary, visible.top());
+    let end = egui::pos2(boundary, visible.bottom());
+    let line = egui::Rect::from_min_max(start, end);
+    let hit = line.expand(8.).intersect(visible);
+    let response = ui
+        .interact(hit, id, egui::Sense::click_and_drag())
+        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+    if response.dragged() || response.drag_stopped() {
+        if let Some(pos) = response.interact_pointer_pos() {
+            next.position = ((pos.x - rect.left()) / rect.width()).clamp(0., 1.);
+        }
+    }
+
+    let painter = ui.painter().with_clip_rect(visible);
+    // Keep contrast over both light and dark pixels without covering the detail being compared.
+    painter.line_segment([start, end], (2., egui::Color32::from_black_alpha(135)));
+    painter.line_segment([start, end], (1., egui::Color32::from_white_alpha(210)));
+    if response.hovered() && !response.dragged() {
+        let handle = egui::Rect::from_center_size(line.center(), egui::vec2(4., 24.));
+        painter.rect_filled(handle.expand(1.), 3., egui::Color32::from_black_alpha(160));
+        painter.rect_filled(handle, 2., egui::Color32::WHITE);
+    }
+
+    hit
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{egui, split_divider, SplitState};
+
+    #[test]
+    fn divider_drag_stays_relative_to_the_starting_cell() {
+        use egui::{pos2, Event, PointerButton, Rect};
+        let ctx = egui::Context::default();
+        let mut split = SplitState::default();
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let mut next = split;
+                for cell in 0..2 {
+                    let x = cell as f32 * 200.;
+                    let rect = Rect::from_min_max(pos2(x, 0.), pos2(x + 200., 100.));
+                    split_divider(ui, egui::Id::new(cell), rect, rect, &split, &mut next);
+                }
+                split = next;
+            });
+            output.textures_delta.clear();
+            split.position
+        };
+        let start = pos2(100., 50.);
+        frame(vec![Event::PointerMoved(start)]);
+        frame(vec![Event::PointerButton {
+            pos: start,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        }]);
+        assert_eq!(frame(vec![Event::PointerMoved(pos2(150., 50.))]), 0.75);
+        assert_eq!(frame(vec![Event::PointerMoved(pos2(250., 50.))]), 1.);
+        assert_eq!(frame(vec![Event::PointerMoved(pos2(50., 50.))]), 0.25);
+    }
 }

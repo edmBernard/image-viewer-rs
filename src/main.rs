@@ -3,6 +3,7 @@
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
 
 mod color;
+mod comparison;
 mod dock_drop;
 mod flip;
 mod flip_mode;
@@ -35,7 +36,7 @@ use moxcms::ColorProfile;
 use serde::{Deserialize, Serialize};
 
 use crate::dock_drop::{poll_dock_drop_queue, store_event_loop_proxy};
-use crate::flip_mode::{key_toggle_flip, on_flip_changed, on_flip_request, poll_flip_job, FlipResult};
+use crate::flip_mode::{on_flip_changed, on_flip_request, poll_flip_job, FlipResult};
 use crate::input::{
     change_global_rotation, change_global_zoom, change_layout_on_click, change_rotation_individually, change_top_image,
     change_zoom_individually, cursor_move, file_drop, key_change_layout, key_save_cropped, key_toggle_add_mode,
@@ -172,10 +173,16 @@ struct ConfigShortcut {
     rotate_images: Key,
     add_images: Key,
     // default so config files written before this shortcut existed keep loading
+    #[serde(default = "default_toggle_split")]
+    toggle_split: Key,
     #[serde(default = "default_toggle_flip")]
     toggle_flip: Key,
     #[serde(default = "default_switch_minimap")]
     switch_minimap: Key,
+}
+
+fn default_toggle_split() -> Key {
+    Key::Character("s".into())
 }
 
 fn default_toggle_flip() -> Key {
@@ -188,7 +195,7 @@ fn default_switch_minimap() -> Key {
 
 impl ConfigShortcut {
     // Labelled shortcuts, in the order shown in the settings panel
-    fn entries_mut(&mut self) -> [(&'static str, &mut Key); 9] {
+    fn entries_mut(&mut self) -> [(&'static str, &mut Key); 10] {
         [
             ("Save Crop:", &mut self.save_crop_image),
             ("Local Zoom Modifier:", &mut self.local_zoom_modifier),
@@ -198,6 +205,7 @@ impl ConfigShortcut {
             ("Rotate:", &mut self.rotate_images),
             ("Add Images:", &mut self.add_images),
             ("Change Layout:", &mut self.switch_layout),
+            ("Toggle Split:", &mut self.toggle_split),
             ("Toggle FLIP:", &mut self.toggle_flip),
         ]
     }
@@ -354,6 +362,7 @@ fn main() -> Result<()> {
         .insert_resource(GridLayoutState {
             layout: GridLayout::Grid,
             index: 0,
+            split_reference: None,
         })
         .insert_resource(MouseState {
             origin: Vec2::ZERO,
@@ -364,6 +373,8 @@ fn main() -> Result<()> {
         .init_resource::<UiPanelArea>()
         .insert_resource(ReviewState::default())
         .insert_resource(PreservedView::default())
+        .init_resource::<ComparisonState>()
+        .init_resource::<SplitState>()
         .init_resource::<FlipState>()
         .add_systems(Startup, setup)
         .add_message::<LoadImagesEvent>()
@@ -381,8 +392,7 @@ fn main() -> Result<()> {
         .add_message::<RefreshReviewEvent>()
         .add_message::<ActivateReviewEvent>()
         .add_message::<SwitchReviewToFileEvent>()
-        .add_message::<ToggleFlipEvent>()
-        .add_message::<SetFlipReferenceEvent>()
+        .add_message::<ComparisonEvent>()
         .add_message::<FlipChangedEvent>()
         .add_message::<RecomputeFlipEvent>()
         // Egui systems must run in EguiPrimaryContextPass (not Update)
@@ -394,6 +404,7 @@ fn main() -> Result<()> {
                 ui_image_list_panel.after(ui_bottom_menu),
                 ui_settings_menu.after(ui_image_list_panel),
                 ui_review_panel.after(ui_settings_menu),
+                ui::ui_split.after(ui_review_panel),
             )
                 .run_if(in_state(MyAppState::Working)),
         )
@@ -406,21 +417,21 @@ fn main() -> Result<()> {
             Update,
             (
                 key_change_layout,
-                change_layout_on_click,
+                change_layout_on_click.run_if(input::canvas_input),
                 change_global_zoom,
-                change_zoom_individually,
-                change_rotation_individually,
+                change_zoom_individually.run_if(input::canvas_input),
+                change_rotation_individually.run_if(input::canvas_input),
                 scroll_events,
-                mouse_button_input,
+                mouse_button_input.run_if(input::canvas_input),
                 cursor_move,
                 file_drop,
                 on_resize_system,
                 on_image_loaded,
                 on_move_cursor,
-                on_move_image.after(on_resize_system),
+                on_move_image.after(on_resize_system).after(fit_to_screen),
                 on_move_image_title.after(on_resize_system),
                 on_load_image,
-                on_image_spawned,
+                on_image_spawned.after(on_image_loaded),
                 toggle_help,
             )
                 .run_if(in_state(MyAppState::Working)),
@@ -437,7 +448,7 @@ fn main() -> Result<()> {
                 sync_minimaps.after(key_toggle_minimap),
                 on_move_minimap.after(on_move_image),
                 reset_scales,
-                fit_to_screen,
+                fit_to_screen.after(on_image_spawned),
                 key_save_cropped,
                 key_toggle_add_mode,
                 save_cropped,
@@ -461,11 +472,21 @@ fn main() -> Result<()> {
         )
         .add_systems(
             Update,
+            // Apply the reference and texture changes before positioning the tiles.
             (
-                key_toggle_flip,
-                // Chained so a map received this frame is on screen this frame
-                (on_flip_request, poll_flip_job, on_flip_changed).chain(),
+                comparison::update_comparison,
+                on_flip_request,
+                poll_flip_job,
+                on_flip_changed,
             )
+                .chain()
+                .after(on_image_loaded)
+                .after(on_remove_image)
+                .after(change_top_image)
+                .after(change_layout_on_click)
+                .before(on_move_image)
+                .before(on_move_image_title)
+                .before(fit_to_screen)
                 .run_if(in_state(MyAppState::Working)),
         )
         .add_systems(PreUpdate, track_shortcut_keys.after(InputSystems))
@@ -493,8 +514,7 @@ fn main() -> Result<()> {
                 redraw_while_pending::<RefreshReviewEvent>,
                 redraw_while_pending::<ActivateReviewEvent>,
                 redraw_while_pending::<SwitchReviewToFileEvent>,
-                redraw_while_pending::<ToggleFlipEvent>,
-                redraw_while_pending::<SetFlipReferenceEvent>,
+                redraw_while_pending::<ComparisonEvent>,
                 redraw_while_pending::<FlipChangedEvent>,
                 redraw_while_pending::<RecomputeFlipEvent>,
                 redraw_while_pending::<AssetEvent<Image>>,
@@ -517,6 +537,7 @@ struct MultiCursorEnabled(bool);
 // pass number resets the area to the full viewport once per egui pass.
 #[derive(Resource, Default)]
 struct UiPanelArea {
+    dividers: Vec<egui::Rect>,
     pass_nr: u64,
     rect: Option<egui::Rect>,
 }
@@ -576,6 +597,7 @@ impl GridLayout {
 
 #[derive(Resource)]
 struct GridLayoutState {
+    split_reference: Option<usize>,
     layout: GridLayout,
     index: usize,
 }
@@ -677,15 +699,40 @@ struct PreservedView {
     cells: Vec<(f32, Vec2)>,
 }
 
+#[derive(Default, Debug, PartialEq, Eq, Clone, Copy)]
+enum ComparisonMode {
+    #[default]
+    Off,
+    Split,
+    Flip,
+}
+
+#[derive(Resource, Default)]
+struct ComparisonState {
+    mode: ComparisonMode,
+    reference: Option<Entity>,
+    reference_slot: usize,
+}
+
+#[derive(Resource, Clone, Copy, PartialEq)]
+struct SplitState {
+    position: f32,
+    preview: bool,
+}
+
+impl Default for SplitState {
+    fn default() -> Self {
+        Self {
+            position: 0.5,
+            preview: false,
+        }
+    }
+}
+
 // FLIP mode: every image but the reference is replaced by the map of its perceptual difference
 // with the reference. Maps are kept once computed, so showing and hiding them is instant.
 #[derive(Resource, Default)]
 struct FlipState {
-    shown: bool,
-    reference: Option<Entity>,
-    // Cell of the reference: when its image is replaced (review navigation, reload),
-    // the new image of that cell takes over
-    reference_slot: usize,
     // Bumped whenever the maps computed so far stop being valid
     generation: u32,
     job: Option<FlipJob>,
@@ -839,12 +886,11 @@ struct ActivateReviewEvent;
 struct SwitchReviewToFileEvent(String);
 
 #[derive(Message)]
-struct ToggleFlipEvent;
+enum ComparisonEvent {
+    Mode(ComparisonMode),
+    Reference(Entity),
+}
 
-#[derive(Message)]
-struct SetFlipReferenceEvent(Entity);
-
-// A FLIP setting changed: the maps have to be computed again
 #[derive(Message)]
 struct RecomputeFlipEvent;
 
@@ -945,6 +991,7 @@ fn help_string(shortcut: &ConfigShortcut) -> String {
     let cursor = key_label(&shortcut.switch_cursor);
     let minimap = key_label(&shortcut.switch_minimap);
     let save = key_label(&shortcut.save_crop_image);
+    let split = key_label(&shortcut.toggle_split);
     let flip = key_label(&shortcut.toggle_flip);
     format!(
         "Keyboard Shortcut:
@@ -961,6 +1008,8 @@ fn help_string(shortcut: &ConfigShortcut) -> String {
     {minimap}: Toggle minimap (shown on images larger than their cell)
     {save}: Save image to disk with the displayed crop (suffixed by _crop)
     {flip}: Toggle FLIP error maps against the reference image
+    {split}: Toggle Split view, drag the divider to adjust
+    Hold Space for the reference, Esc to exit Split
     H: Toggle Interface
 
     Drag and Drop image from files explorer.

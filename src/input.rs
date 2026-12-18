@@ -66,19 +66,35 @@ pub fn key_change_layout(
     }
 }
 
-pub fn change_layout_on_click(
+// Only filter the start of gestures. A pan that ends over a control still needs its release.
+pub fn canvas_input(
+    buttons: Res<ButtonInput<MouseButton>>,
+    windows: Query<&Window>,
+    area: Res<crate::UiPanelArea>,
+    ui: Res<UiState>,
     egui: Res<bevy_egui::input::EguiWantsInput>,
+) -> bool {
+    if !ui.visible || !(buttons.just_pressed(MouseButton::Left) || buttons.just_pressed(MouseButton::Right)) {
+        return true;
+    }
+    let Some(pos) = windows.single().unwrap().cursor_position() else {
+        return false;
+    };
+    let pos = bevy_egui::egui::pos2(pos.x, pos.y);
+    !egui.is_popup_open()
+        && !egui.wants_pointer_input()
+        && area.rect.is_none_or(|rect| rect.contains(pos))
+        && !area.dividers.iter().any(|rect| rect.contains(pos))
+}
+
+pub fn change_layout_on_click(
+    mut comparison: MessageWriter<crate::ComparisonEvent>,
     buttons: Res<ButtonInput<MouseButton>>,
     mut move_image_evw: MessageWriter<MoveImageEvent>,
     mut layout_state: ResMut<GridLayoutState>,
     mut click_timer: Local<Option<Instant>>,
 ) {
     if buttons.just_pressed(MouseButton::Left) {
-        // Opening a dropdown and picking an entry can be two quick clicks.
-        if egui.is_popup_open() || egui.wants_pointer_input() {
-            *click_timer = None;
-            return;
-        }
         let now = Instant::now();
         let Some(double_click_time) = *click_timer else {
             *click_timer = Some(now);
@@ -89,14 +105,18 @@ pub fn change_layout_on_click(
             *click_timer = Some(now);
             return;
         }
-        *click_timer = Some(now);
-
+        *click_timer = None;
+        if layout_state.split_reference.is_some() {
+            comparison.write(crate::ComparisonEvent::Mode(crate::ComparisonMode::Off));
+            return;
+        }
         layout_state.layout = layout_state.layout.toggle();
         move_image_evw.write(MoveImageEvent);
     }
 }
 
 pub fn change_top_image(
+    images: Res<ImageList>,
     keys: Res<ButtonInput<KeyCode>>,
     mut move_image_evw: MessageWriter<MoveImageEvent>,
     mut layout_state: ResMut<GridLayoutState>,
@@ -107,6 +127,9 @@ pub fn change_top_image(
     let Some(index) = just_pressed_digit(&keys) else {
         return;
     };
+    if index >= images.0.len() {
+        return;
+    }
     layout_state.index = index;
     move_image_evw.write(MoveImageEvent);
 }
@@ -308,7 +331,7 @@ pub fn mouse_button_input(
         mouse_state.origin = cursor_position;
         mouse_state.delta = Vec2::ZERO;
     }
-    if buttons.just_released(MouseButton::Left) {
+    if buttons.just_released(MouseButton::Left) && mouse_state.pressed {
         mouse_state.pressed = false;
 
         let window = windows.single().unwrap();

@@ -121,6 +121,7 @@ Press `H` to show/hide the entire UI (bottom bar, panels).
 | `Z` + Left/Right click | Zoom in/out hovered image only |
 | `C` | Toggle multi cursor |
 | `M` | Toggle minimap |
+| `S` | Toggle Split comparison |
 | `Q` | Toggle Add Mode |
 | `P` | Save cropped images to disk |
 | `H` | Toggle interface visibility |

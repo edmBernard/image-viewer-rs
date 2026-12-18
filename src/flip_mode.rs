@@ -1,4 +1,4 @@
-// FLIP mode Bevy systems: reference selection, background computation of the error maps, display switch
+// FLIP mode Bevy systems: background computation of the error maps, display switch
 
 use std::sync::mpsc::channel;
 use std::sync::mpsc::Sender;
@@ -22,9 +22,9 @@ use crate::flip::{
 };
 use crate::loading::{decode_image, tile_textures};
 use crate::{
-    get_short_name, Config, FlipChangedEvent, FlipJob, FlipScore, FlipState, FlipTile, ImageList, ImageOf, ImagePath,
-    ImageSize, MyImage, MyText, MyTile, RecomputeFlipEvent, ScreenColorSpace, SetFlipReferenceEvent, ShortcutKeys,
-    TileRect, ToggleFlipEvent, FALLBACK_MAX_TEXTURE_SIZE,
+    get_short_name, ComparisonMode, ComparisonState, Config, FlipChangedEvent, FlipJob, FlipScore, FlipState, FlipTile,
+    ImageList, ImageOf, ImagePath, ImageSize, MyImage, MyText, MyTile, RecomputeFlipEvent, ScreenColorSpace, TileRect,
+    FALLBACK_MAX_TEXTURE_SIZE,
 };
 
 // MARK: Background Computation
@@ -146,21 +146,11 @@ pub fn viewing_pixels_per_degree(
 }
 
 // MARK: Systems
-pub fn key_toggle_flip(
-    shortcut_keys: Res<ShortcutKeys>,
-    config: Res<Config>,
-    mut toggle_flip_evw: MessageWriter<ToggleFlipEvent>,
-) {
-    if shortcut_keys.input.just_pressed(config.shortcut.toggle_flip.clone()) {
-        toggle_flip_evw.write(ToggleFlipEvent);
-    }
-}
-
 // Keeps the FLIP state in line with what the user asked and with the images currently open,
 // and starts computing the maps that are missing
 pub fn on_flip_request(
-    mut toggle_flip_evr: MessageReader<ToggleFlipEvent>,
-    mut set_reference_evr: MessageReader<SetFlipReferenceEvent>,
+    comparison: Res<ComparisonState>,
+    mut previous_reference: Local<Option<Entity>>,
     mut recompute_evr: MessageReader<RecomputeFlipEvent>,
     mut flip_changed_evw: MessageWriter<FlipChangedEvent>,
     mut flip_state: ResMut<FlipState>,
@@ -174,41 +164,24 @@ pub fn on_flip_request(
     window_query: Query<&OnMonitor, With<Window>>,
     monitor_query: Query<&Monitor>,
 ) {
-    let requested = set_reference_evr.read().last().map(|ev| ev.0);
     let recompute = !recompute_evr.is_empty();
     recompute_evr.clear();
-    let mut toggled = false;
-    for _ev in toggle_flip_evr.read() {
-        toggled = !toggled;
-    }
-    let images_changed = !added_query.is_empty() || removed_images.read().count() > 0;
-    if requested.is_none() && !recompute && !toggled && !images_changed && !image_list.is_changed() {
+    let removed = removed_images.read().count() > 0;
+    if !comparison.is_changed() && !recompute && added_query.is_empty() && !removed {
         return;
     }
-
-    if toggled {
-        flip_state.shown = !flip_state.shown;
-    }
-
-    // Follow the image on reorder and its slot on review navigation or reload.
-    let slot = requested
-        .and_then(|image| image_list.slot(image))
-        .or_else(|| flip_state.reference.and_then(|image| image_list.slot(image)))
-        .unwrap_or(flip_state.reference_slot.min(image_list.0.len().saturating_sub(1)));
-    let reference = image_list.0.get(slot).copied();
-    flip_state.reference_slot = slot;
-    if recompute || flip_state.reference != reference {
-        flip_state.reference = reference;
+    if recompute || *previous_reference != comparison.reference {
+        *previous_reference = comparison.reference;
         flip_state.generation += 1;
         flip_state.job = None;
     }
     flip_changed_evw.write(FlipChangedEvent);
 
     // Maps are only computed once they are asked for
-    if !flip_state.shown {
+    if comparison.mode != ComparisonMode::Flip {
         return;
     }
-    let Some(reference) = flip_state.reference else {
+    let Some(reference) = comparison.reference else {
         return;
     };
     // Images spawned this frame are listed before their components exist, they come back as added next frame
@@ -357,6 +330,7 @@ pub fn poll_flip_job(
 
 // Shows the maps or the original images, and says in the labels what is on screen
 pub fn on_flip_changed(
+    comparison: Res<ComparisonState>,
     mut flip_changed_evr: MessageReader<FlipChangedEvent>,
     flip_state: Res<FlipState>,
     mut commands: Commands,
@@ -376,7 +350,7 @@ pub fn on_flip_changed(
             commands.entity(entity).remove::<FlipTile>();
             continue;
         }
-        let handle = if flip_state.shown {
+        let handle = if comparison.mode == ComparisonMode::Flip {
             &flip_tile.flip
         } else {
             &flip_tile.original
@@ -395,7 +369,7 @@ pub fn on_flip_changed(
     }
 
     let mut reference_size = None;
-    if let Some(reference) = flip_state.reference {
+    if let Some(reference) = comparison.reference {
         if let Ok((_, _, size, _)) = image_query.get(reference) {
             reference_size = Some(size.0);
         }
@@ -417,9 +391,9 @@ pub fn on_flip_changed(
             computing = job.pending.contains(&image);
         }
 
-        let label = if !flip_state.shown {
+        let label = if comparison.mode != ComparisonMode::Flip {
             name.to_string()
-        } else if flip_state.reference == Some(image) {
+        } else if comparison.reference == Some(image) {
             format!("{name}\n[FLIP reference]")
         } else if let Some(mean) = current_score {
             format!("{name}\n[FLIP mean: {mean:.4}]")
