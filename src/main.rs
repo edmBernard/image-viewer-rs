@@ -238,6 +238,8 @@ struct ConfigMisc {
     scroll_behavior: ScrollBehavior,
     grid_width: i32,
     sampler_mode: SamplerMode,
+    #[serde(default)]
+    minimap_enabled: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -347,7 +349,6 @@ fn main() -> Result<()> {
         .insert_resource(GlobalRotation(0))
         .insert_resource(AddMode(false))
         .insert_resource(MultiCursorEnabled(false))
-        .insert_resource(MinimapEnabled(false))
         .insert_resource(RecordedPressedKey(None))
         .init_resource::<ShortcutKeys>()
         .insert_resource(GridLayoutState {
@@ -433,7 +434,7 @@ fn main() -> Result<()> {
                 key_toggle_cursor,
                 sync_cursors,
                 key_toggle_minimap,
-                sync_minimaps,
+                sync_minimaps.after(key_toggle_minimap),
                 on_move_minimap.after(on_move_image),
                 reset_scales,
                 fit_to_screen,
@@ -507,9 +508,6 @@ fn main() -> Result<()> {
 // MARK: State Struct
 #[derive(Debug, Resource)]
 struct MultiCursorEnabled(bool);
-
-#[derive(Debug, Resource)]
-struct MinimapEnabled(bool);
 
 // Screen area not yet consumed by egui panels. Panels are drawn inside a root
 // Ui and stack by shrinking its available rect, but our panels are spread over
@@ -843,9 +841,8 @@ struct SwitchReviewToFileEvent(String);
 #[derive(Message)]
 struct ToggleFlipEvent;
 
-// Take the selected image (the one on top in Stack layout) as FLIP reference
 #[derive(Message)]
-struct SetFlipReferenceEvent;
+struct SetFlipReferenceEvent(Entity);
 
 // A FLIP setting changed: the maps have to be computed again
 #[derive(Message)]

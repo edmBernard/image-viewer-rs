@@ -32,9 +32,29 @@ Click and drag anywhere to pan all images simultaneously. The pan is synchronize
 
 Press `C` or toggle the checkbox in settings to enable synchronized cursors. A red crosshair appears on each image, mirroring your mouse position relative to each image's cell. This makes it easy to inspect the exact same pixel location across multiple images.
 
+## Minimap
+
+Press `M` or select **Enable Minimap** in Settings. When an image is too large to fit in its cell, an overview appears in the upper-right corner. A red frame tracks the visible region as you pan and zoom.
+
+The minimap is off by default. Click **Save Settings** to remember your choice, even if you changed it with `M`. The setting is stored as `minimap_enabled` under `[misc]`.
+
+## FLIP Comparison
+
+FLIP highlights perceptual differences between a reference image and each of the other images.
+
+1. Open at least two images with the same pixel dimensions. The first image is the default reference.
+2. To change the reference, open the **Ref** dropdown in the bottom bar and choose a numbered filename. Hover over an entry to see its full path.
+3. Press `F` or click **FLIP** to show the error maps. The reference keeps its original appearance. Press `F` again to return to the originals.
+
+The reference number is underlined and colored in the bottom bar. The button background shows the image selected for Stack layout. For example, with **Ref 1** and button **2** selected, Stack shows image 2's error map against image 1 when FLIP is on.
+
+Each map's label shows the mean FLIP error, from 0 to 1. Lower values indicate closer matches. If an image has different dimensions, its label shows both sizes and the original image stays visible.
+
+The reference follows its image when you reorder the list. In Review Mode, it stays in the same slot as you navigate between sets.
+
 ## Add Mode
 
-By default, dropping new images into the window replaces the current set. Toggle **Add Mode** with `Q` or the "Add" button in the bottom bar. When enabled, dropped images are appended to the existing set instead of replacing it.
+By default, dropping new images into the window replaces the current set. Toggle **Add Mode** with `A` or the "Add" button in the bottom bar. When enabled, dropped images are appended to the existing set instead of replacing it.
 
 ## Image List Panel
 
@@ -56,12 +76,12 @@ Review mode is designed for navigating through sets of related images that follo
 1. Open 2 or more images with a common naming pattern. For example: `shot_001_diffuse.jpg` and `shot_001_specular.jpg`.
 2. Click the **Review** toggle in the bottom bar.
 3. The app analyzes the filenames, finds the common radix (`shot_001`), and determines the varying parts (`_diffuse.jpg`, `_specular.jpg`).
-4. It scans the directories for all other radixes that match these patterns (e.g., `shot_002`, `shot_003`, ...).
+4. The viewer lists only complete sets, with a matching file for every cell.
 5. Use `◀` / `▶` buttons to navigate through the matching sets.
 6. The regex patterns for each cell are displayed and editable. Modify them and click `📤` to reload the directory with updated patterns.
 7. Click `↻` to re-analyze patterns from the currently loaded images (useful after manually loading different files).
 
-**Drag-to-switch:** The `⤓` toggle (enabled by default) lets you jump straight to a set by dragging one of its images into the window. The app reads the dropped file's name, works out which set it belongs to, and switches to that set instead of replacing the current batch. Toggle it off to return to the normal drop-to-replace behavior.
+**Drag-to-switch:** The `📥` toggle (enabled by default) lets you jump straight to a set by dragging one of its images into the window. The app reads the dropped file's name, works out which set it belongs to, and switches to that set instead of replacing the current batch. Toggle it off to return to the normal drop-to-replace behavior.
 
 **Zoom is preserved:** When you switch sets — with the `◀` / `▶` buttons or by drag-to-switch — the current zoom and pan are carried over to the new set instead of resetting to fit-to-screen. This keeps you locked onto the same region as you flip through related images for comparison.
 
@@ -71,16 +91,15 @@ Review mode requires files to follow a consistent naming structure.
 
 ## Settings Panel
 
-Click the `⚙` icon to open the settings panel on the right side:
+Click `⚙` to open Settings on the right. The main controls let you choose how scrolling and interpolation work, set the screen color space, toggle the multi cursor and minimap, and set the grid width. Use a grid width of `0` for automatic sizing.
 
-- **Scroll behavior**: Choose between None (disabled), Move (scroll pans), or Zoom (scroll zooms).
-- **Interpolation**: Nearest-neighbor (sharp pixels, good for pixel art) or Bilinear (smooth, good for photos).
-- **Multi cursor**: Toggle on/off.
-- **Grid width**: Number of columns in grid layout. Set to 0 for automatic sizing.
-- **Font size**: Adjust the size of the filename label displayed on each image.
-- **Font color**: Pick the color for filename labels.
-- **Keyboard shortcuts**: Click any shortcut button to enter rebinding mode, then press the desired key.
-- **Save Settings**: Write current settings to `~/.image_viewer` so they persist across sessions.
+Expand or collapse each section to show or hide its controls.
+
+- **FLIP** uses the screen diagonal in inches and viewing distance in centimeters to estimate how much detail you can see. The panel shows the resulting pixels per degree. Choose Magma or Viridis for the error maps.
+- **Style** controls the font size and color of filename labels. Enable **Background** and choose a background color to keep labels readable over busy images.
+- **Short Cut** lets you rebind a shortcut. Click its button, then press the desired key.
+
+Click **Save Settings** to write your preferences to `~/.image_viewer`. The multi cursor toggle applies only to the current session.
 
 ## Interface Toggle
 
@@ -100,4 +119,4 @@ Supports most formats from the [image-rs](https://crates.io/crates/image) crate:
 
 ## Configuration File
 
-Settings are stored in a TOML file at `~/.image_viewer`. If the file doesn't exist, built-in defaults are used. The default configuration is documented in `assets/default/config.toml`. Settings changed through the UI can be persisted by clicking "Save Settings".
+Settings are stored in a TOML file at `~/.image_viewer`. If the file doesn't exist, built-in defaults are used. See the [default configuration](assets/default/config.toml) for all available options.

@@ -38,6 +38,8 @@ scroll_behavior = "None"
 grid_width = 0
 # Texture interpolation mode (Nearest or Bilinear)
 sampler_mode = "Nearest"
+# Show a minimap when an image extends beyond its cell
+minimap_enabled = false
 
 [color]
 # Color space of the physical screen; images are converted to it at load.

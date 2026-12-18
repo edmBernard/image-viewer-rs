@@ -12,10 +12,10 @@ use bevy::prelude::*;
 
 use crate::layout::CellGrid;
 use crate::{
-    AddMode, Config, GlobalRotation, GlobalScale, GridLayoutState, ImageList, LoadImagesEvent, MinimapEnabled,
-    MouseState, MoveImageEvent, MultiCursorEnabled, MyAppState, MyImage, Position, RecordedPressedKey, ReviewState,
-    Rotation, SaveCropped, Scale, ScrollBehavior, ShortcutKeys, SwitchReviewToFileEvent, UiState, CTRL_KEYS,
-    DIGIT_KEYS, SHIFT_KEYS,
+    AddMode, Config, GlobalRotation, GlobalScale, GridLayoutState, ImageList, LoadImagesEvent, MouseState,
+    MoveImageEvent, MultiCursorEnabled, MyAppState, MyImage, Position, RecordedPressedKey, ReviewState, Rotation,
+    SaveCropped, Scale, ScrollBehavior, ShortcutKeys, SwitchReviewToFileEvent, UiState, CTRL_KEYS, DIGIT_KEYS,
+    SHIFT_KEYS,
 };
 
 // MARK: Keyboard Handlers
@@ -67,12 +67,18 @@ pub fn key_change_layout(
 }
 
 pub fn change_layout_on_click(
+    egui: Res<bevy_egui::input::EguiWantsInput>,
     buttons: Res<ButtonInput<MouseButton>>,
     mut move_image_evw: MessageWriter<MoveImageEvent>,
     mut layout_state: ResMut<GridLayoutState>,
     mut click_timer: Local<Option<Instant>>,
 ) {
     if buttons.just_pressed(MouseButton::Left) {
+        // Opening a dropdown and picking an entry can be two quick clicks.
+        if egui.is_popup_open() || egui.wants_pointer_input() {
+            *click_timer = None;
+            return;
+        }
         let now = Instant::now();
         let Some(double_click_time) = *click_timer else {
             *click_timer = Some(now);
@@ -230,13 +236,9 @@ pub fn key_toggle_cursor(
     }
 }
 
-pub fn key_toggle_minimap(
-    shortcut_keys: Res<ShortcutKeys>,
-    config: Res<Config>,
-    mut minimap_state: ResMut<MinimapEnabled>,
-) {
+pub fn key_toggle_minimap(shortcut_keys: Res<ShortcutKeys>, mut config: ResMut<Config>) {
     if shortcut_keys.input.just_pressed(config.shortcut.switch_minimap.clone()) {
-        minimap_state.0 = !minimap_state.0;
+        config.misc.minimap_enabled = !config.misc.minimap_enabled;
     }
 }
 

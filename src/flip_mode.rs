@@ -22,9 +22,9 @@ use crate::flip::{
 };
 use crate::loading::{decode_image, tile_textures};
 use crate::{
-    get_short_name, Config, FlipChangedEvent, FlipJob, FlipScore, FlipState, FlipTile, GridLayoutState, ImageList,
-    ImageOf, ImagePath, ImageSize, MyImage, MyText, MyTile, RecomputeFlipEvent, ScreenColorSpace,
-    SetFlipReferenceEvent, ShortcutKeys, TileRect, ToggleFlipEvent, FALLBACK_MAX_TEXTURE_SIZE,
+    get_short_name, Config, FlipChangedEvent, FlipJob, FlipScore, FlipState, FlipTile, ImageList, ImageOf, ImagePath,
+    ImageSize, MyImage, MyText, MyTile, RecomputeFlipEvent, ScreenColorSpace, SetFlipReferenceEvent, ShortcutKeys,
+    TileRect, ToggleFlipEvent, FALLBACK_MAX_TEXTURE_SIZE,
 };
 
 // MARK: Background Computation
@@ -165,7 +165,6 @@ pub fn on_flip_request(
     mut flip_changed_evw: MessageWriter<FlipChangedEvent>,
     mut flip_state: ResMut<FlipState>,
     image_list: Res<ImageList>,
-    layout_state: Res<GridLayoutState>,
     config: Res<Config>,
     render_device: Option<Res<RenderDevice>>,
     proxy: Res<EventLoopProxyWrapper>,
@@ -175,8 +174,7 @@ pub fn on_flip_request(
     window_query: Query<&OnMonitor, With<Window>>,
     monitor_query: Query<&Monitor>,
 ) {
-    let set_reference = !set_reference_evr.is_empty();
-    set_reference_evr.clear();
+    let requested = set_reference_evr.read().last().map(|ev| ev.0);
     let recompute = !recompute_evr.is_empty();
     recompute_evr.clear();
     let mut toggled = false;
@@ -184,7 +182,7 @@ pub fn on_flip_request(
         toggled = !toggled;
     }
     let images_changed = !added_query.is_empty() || removed_images.read().count() > 0;
-    if !set_reference && !recompute && !toggled && !images_changed {
+    if requested.is_none() && !recompute && !toggled && !images_changed && !image_list.is_changed() {
         return;
     }
 
@@ -192,28 +190,15 @@ pub fn on_flip_request(
         flip_state.shown = !flip_state.shown;
     }
 
-    // Cell to take a new reference from, if it has to change
-    let mut new_reference_slot = None;
-    if set_reference {
-        new_reference_slot = Some(layout_state.index);
-    } else if let Some(reference) = flip_state.reference {
-        match image_list.slot(reference) {
-            // Follows its image when the list is reordered
-            Some(slot) => flip_state.reference_slot = slot,
-            // Its image has been replaced (review navigation, reload): the reference stays in the same cell
-            None => new_reference_slot = Some(flip_state.reference_slot),
-        }
-    } else if flip_state.shown {
-        new_reference_slot = Some(layout_state.index);
-    }
-    if let Some(slot) = new_reference_slot {
-        flip_state.reference = image_list.0.get(slot).copied();
-        flip_state.reference_slot = slot;
-        flip_state.generation += 1;
-        flip_state.job = None;
-    }
-    if recompute && new_reference_slot.is_none() {
-        // Same reference, but the maps computed so far were made with other settings
+    // Follow the image on reorder and its slot on review navigation or reload.
+    let slot = requested
+        .and_then(|image| image_list.slot(image))
+        .or_else(|| flip_state.reference.and_then(|image| image_list.slot(image)))
+        .unwrap_or(flip_state.reference_slot.min(image_list.0.len().saturating_sub(1)));
+    let reference = image_list.0.get(slot).copied();
+    flip_state.reference_slot = slot;
+    if recompute || flip_state.reference != reference {
+        flip_state.reference = reference;
         flip_state.generation += 1;
         flip_state.job = None;
     }

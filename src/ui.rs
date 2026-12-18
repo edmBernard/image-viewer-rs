@@ -10,11 +10,10 @@ use crate::flip::ColorMap;
 use crate::flip_mode::viewing_pixels_per_degree;
 use crate::{
     get_short_name, key_label, ActivateReviewEvent, AddMode, ChangeSamplerEvent, ChangeTitleStyleEvent, Config,
-    FitToScreen, FlipState, GlobalScale, GridLayout, GridLayoutState, ImageList, ImagePath, MinimapEnabled,
-    MoveImageEvent, MultiCursorEnabled, MyAppState, MyImage, NavigateReviewEvent, RecomputeFlipEvent,
-    RecordedPressedKey, RefreshReviewEvent, ReloadImagesEvent, RemoveImageEvent, ResetScales, ReviewState, SamplerMode,
-    SaveCropped, SaveSettingsEvent, ScreenColorSpace, ScrollBehavior, SetFlipReferenceEvent, ToggleFlipEvent,
-    UiPanelArea, UiState,
+    FitToScreen, FlipState, GlobalScale, GridLayout, GridLayoutState, ImageList, ImagePath, MoveImageEvent,
+    MultiCursorEnabled, MyAppState, MyImage, NavigateReviewEvent, RecomputeFlipEvent, RecordedPressedKey,
+    RefreshReviewEvent, ReloadImagesEvent, RemoveImageEvent, ResetScales, ReviewState, SamplerMode, SaveCropped,
+    SaveSettingsEvent, ScreenColorSpace, ScrollBehavior, SetFlipReferenceEvent, ToggleFlipEvent, UiPanelArea, UiState,
 };
 
 // MARK: Panel Root
@@ -79,7 +78,7 @@ pub fn ui_bottom_menu(
     mut review_state: ResMut<ReviewState>,
     mut activate_evw: MessageWriter<ActivateReviewEvent>,
     mut panel_area: ResMut<UiPanelArea>,
-    image_list: Res<ImageList>,
+    (image_list, paths): (Res<ImageList>, Query<&ImagePath>),
     flip_state: Res<FlipState>,
     mut toggle_flip_evw: MessageWriter<ToggleFlipEvent>,
     mut flip_reference_evw: MessageWriter<SetFlipReferenceEvent>,
@@ -121,13 +120,28 @@ pub fn ui_bottom_menu(
                         fit_to_screen_evw.write(FitToScreen);
                     }
 
+                    let reference = flip_state.reference.and_then(|image| image_list.slot(image));
                     // Always 10 buttons so the bar doesn't move; the ones without an image are disabled
                     for i in 0..10 {
                         let mut state = i == layout_state.index;
                         ui.add_enabled_ui(i < image_list.0.len(), |ui| {
-                            if ui.toggle_value(&mut state, format!("{}", i + 1)).changed() {
+                            let mut label = egui::RichText::new((i + 1).to_string());
+                            if reference == Some(i) {
+                                // Keep the normal selection background for the image on top in Stack.
+                                let color = if ui.visuals().dark_mode {
+                                    egui::Color32::GOLD
+                                } else {
+                                    egui::Color32::from_rgb(125, 68, 0)
+                                };
+                                label = label.color(color).underline();
+                            }
+                            let response = ui.toggle_value(&mut state, label);
+                            if response.changed() {
                                 layout_state.index = i;
                                 move_image_evw.write(MoveImageEvent);
+                            }
+                            if reference == Some(i) {
+                                response.on_hover_text("FLIP reference");
                             }
                         });
                     }
@@ -173,13 +187,32 @@ pub fn ui_bottom_menu(
                     {
                         toggle_flip_evw.write(ToggleFlipEvent);
                     }
-                    if ui
-                        .button("Ref")
-                        .on_hover_text("Use the selected image (the one on top in Stack layout) as FLIP reference")
-                        .clicked()
-                    {
-                        flip_reference_evw.write(SetFlipReferenceEvent);
-                    }
+                    let label = match reference {
+                        Some(slot) => format!("Ref {}", slot + 1),
+                        None => "Ref".to_string(),
+                    };
+                    ui.add_enabled_ui(!image_list.0.is_empty(), |ui| {
+                        egui::ComboBox::from_id_salt("flip_reference")
+                            .width(0.)
+                            .selected_text(label)
+                            .show_ui(ui, |ui| {
+                                for (slot, &image) in image_list.0.iter().enumerate() {
+                                    let Ok(path) = paths.get(image) else { continue };
+                                    let name = get_short_name(&path.0).unwrap_or(&path.0);
+                                    let label = format!("{} · {name}", slot + 1);
+                                    if ui
+                                        .selectable_label(reference == Some(slot), label)
+                                        .on_hover_text(&path.0)
+                                        .clicked()
+                                        && reference != Some(slot)
+                                    {
+                                        flip_reference_evw.write(SetFlipReferenceEvent(image));
+                                    }
+                                }
+                            })
+                            .response
+                            .on_hover_text("Choose the FLIP reference image");
+                    });
                 },
             );
         });
@@ -194,7 +227,6 @@ pub fn ui_settings_menu(
     mut recorded_key: ResMut<RecordedPressedKey>,
     ui_state: Res<UiState>,
     mut cursor_state: ResMut<MultiCursorEnabled>,
-    mut minimap_state: ResMut<MinimapEnabled>,
     mut change_title_style_evw: MessageWriter<ChangeTitleStyleEvent>,
     mut save_settings_evw: MessageWriter<SaveSettingsEvent>,
     mut change_sampler_evw: MessageWriter<ChangeSamplerEvent>,
@@ -264,68 +296,71 @@ pub fn ui_settings_menu(
                         });
                 });
 
-                // Recomputing the maps is heavy, wait for the end of the drag or of the typing
-                ui.horizontal(|ui| {
-                    ui.label("FLIP Screen Diagonal:")
-                        .on_hover_text("Size of the screen; FLIP ignores differences too fine to be seen");
-                    let response = ui.add(
-                        egui::DragValue::new(&mut config.flip.screen_diagonal_inches)
-                            .speed(0.1)
-                            .range(1.0..=200.)
-                            .suffix(" in"),
-                    );
-                    if response.drag_stopped() || response.lost_focus() {
-                        recompute_flip_evw.write(RecomputeFlipEvent);
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("FLIP Viewing Distance:")
-                        .on_hover_text("Distance between you and the screen");
-                    let response = ui.add(
-                        egui::DragValue::new(&mut config.flip.viewing_distance_cm)
-                            .speed(0.5)
-                            .range(1.0..=1000.)
-                            .suffix(" cm"),
-                    );
-                    if response.drag_stopped() || response.lost_focus() {
-                        recompute_flip_evw.write(RecomputeFlipEvent);
-                    }
-                });
-                let (pixels_per_degree, resolution) = viewing_pixels_per_degree(&config, &window_query, &monitor_query);
-                match resolution {
-                    Some(resolution) => ui.weak(format!(
-                        "{:.1} pixels per degree on this {}x{} screen",
-                        pixels_per_degree, resolution.x, resolution.y
-                    )),
-                    None => ui.weak(format!(
-                        "Screen resolution unknown, using {:.0} pixels per degree",
-                        pixels_per_degree
-                    )),
-                };
-
-                ui.horizontal(|ui| {
-                    ui.label("FLIP Color Map:");
-                    egui::ComboBox::from_id_salt("flip_color_map")
-                        .selected_text(config.flip.color_map.label())
-                        .show_ui(ui, |ui| {
-                            let mut changed = false;
-                            for color_map in ColorMap::ALL {
-                                changed |= ui
-                                    .selectable_value(&mut config.flip.color_map, color_map, color_map.label())
-                                    .changed();
-                            }
-                            if changed {
-                                recompute_flip_evw.write(RecomputeFlipEvent);
-                            }
-                        });
-                });
-
                 ui.checkbox(&mut cursor_state.0, "Enable Multi Cursor");
-                ui.checkbox(&mut minimap_state.0, "Enable Minimap");
+                ui.checkbox(&mut config.misc.minimap_enabled, "Enable Minimap");
 
                 ui.horizontal(|ui| {
                     ui.label("Grid Width:");
                     ui.add(egui::DragValue::new(&mut config.misc.grid_width));
+                });
+
+                CollapsingHeader::new("FLIP").default_open(true).show(ui, |ui| {
+                    // Recomputing the maps is heavy, wait for the end of the drag or of the typing
+                    ui.horizontal(|ui| {
+                        ui.label("Screen Diagonal:")
+                            .on_hover_text("Size of the screen; FLIP ignores differences too fine to be seen");
+                        let response = ui.add(
+                            egui::DragValue::new(&mut config.flip.screen_diagonal_inches)
+                                .speed(0.1)
+                                .range(1.0..=200.)
+                                .suffix(" in"),
+                        );
+                        if response.drag_stopped() || response.lost_focus() {
+                            recompute_flip_evw.write(RecomputeFlipEvent);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Viewing Distance:")
+                            .on_hover_text("Distance between you and the screen");
+                        let response = ui.add(
+                            egui::DragValue::new(&mut config.flip.viewing_distance_cm)
+                                .speed(0.5)
+                                .range(1.0..=1000.)
+                                .suffix(" cm"),
+                        );
+                        if response.drag_stopped() || response.lost_focus() {
+                            recompute_flip_evw.write(RecomputeFlipEvent);
+                        }
+                    });
+                    let (pixels_per_degree, resolution) =
+                        viewing_pixels_per_degree(&config, &window_query, &monitor_query);
+                    match resolution {
+                        Some(resolution) => ui.weak(format!(
+                            "{:.1} pixels per degree on this {}x{} screen",
+                            pixels_per_degree, resolution.x, resolution.y
+                        )),
+                        None => ui.weak(format!(
+                            "Screen resolution unknown, using {:.0} pixels per degree",
+                            pixels_per_degree
+                        )),
+                    };
+
+                    ui.horizontal(|ui| {
+                        ui.label("Color Map:");
+                        egui::ComboBox::from_id_salt("flip_color_map")
+                            .selected_text(config.flip.color_map.label())
+                            .show_ui(ui, |ui| {
+                                let mut changed = false;
+                                for color_map in ColorMap::ALL {
+                                    changed |= ui
+                                        .selectable_value(&mut config.flip.color_map, color_map, color_map.label())
+                                        .changed();
+                                }
+                                if changed {
+                                    recompute_flip_evw.write(RecomputeFlipEvent);
+                                }
+                            });
+                    });
                 });
 
                 CollapsingHeader::new("Style").default_open(true).show(ui, |ui| {

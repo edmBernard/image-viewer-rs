@@ -8,8 +8,8 @@ use bevy::window::WindowResized;
 
 use crate::{
     ChangeTitleStyleEvent, Config, FitToScreen, GlobalRotation, GlobalScale, GridLayout, GridLayoutState, ImageList,
-    ImageOf, ImageSize, MinimapBar, MinimapEnabled, MouseState, MoveImageEvent, MultiCursorEnabled, MyCursor, MyImage,
-    MyMinimap, MyText, MyTile, Position, PreservedView, ResetScales, Rotation, Scale, Thumbnail, TileRect, ViewRect,
+    ImageOf, ImageSize, MinimapBar, MouseState, MoveImageEvent, MultiCursorEnabled, MyCursor, MyImage, MyMinimap,
+    MyText, MyTile, Position, PreservedView, ResetScales, Rotation, Scale, Thumbnail, TileRect, ViewRect,
 };
 
 // Longest side of a minimap on screen: a share of its cell, up to a maximum
@@ -327,24 +327,24 @@ pub fn sync_cursors(
 }
 
 // MARK: Minimap
-// MinimapEnabled is the source of truth, minimaps follow the image list the same way cursors do
+// Minimaps follow the image list the same way cursors do
 pub fn sync_minimaps(
     mut commands: Commands,
     minimap_query: Query<(Entity, &ImageOf), With<MyMinimap>>,
     image_query: Query<(&ImageSize, &Thumbnail), With<MyImage>>,
-    minimap_state: Res<MinimapEnabled>,
+    config: Res<Config>,
     image_list: Res<ImageList>,
     mut redraw_evw: MessageWriter<RequestRedraw>,
 ) {
     let mut has_minimap = Vec::new();
     for (entity, owner) in &minimap_query {
-        if minimap_state.0 && image_list.slot(owner.0).is_some() {
+        if config.misc.minimap_enabled && image_list.slot(owner.0).is_some() {
             has_minimap.push(owner.0);
         } else {
             commands.entity(entity).despawn();
         }
     }
-    if !minimap_state.0 {
+    if !config.misc.minimap_enabled {
         return;
     }
 
